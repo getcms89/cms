@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Cms89\Cms\Plugins\Infrastructure\Ai;
+namespace Cms89\Cms\Ai\Infrastructure\Ai;
 
-use Cms89\Cms\Plugins\Contracts\AiAccountModels;
+use Cms89\Cms\Ai\Application\AccountModels;
 use Symfony\AI\Platform\Bridge\Anthropic\ModelCatalog as AnthropicModels;
 use Symfony\AI\Platform\Bridge\Mistral\ModelCatalog as MistralModels;
 use Symfony\AI\Platform\Bridge\OpenAi\ModelCatalog as OpenAiModels;
@@ -18,8 +18,8 @@ use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\HttpClient\Exception\ClientExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
-#[AsAlias(AiAccountModels::class)]
-final readonly class ProviderAccountModels implements AiAccountModels
+#[AsAlias(AccountModels::class)]
+final readonly class ProviderAccountModels implements AccountModels
 {
     private const ENDPOINTS = [
         'openai' => 'https://api.openai.com/v1/models',
@@ -35,25 +35,18 @@ final readonly class ProviderAccountModels implements AiAccountModels
     ) {
     }
 
-    public function forSavedKeys(callable $readKey, ?string $refreshProvider = null): array
+    public function forKey(string $provider, #[\SensitiveParameter] string $key, bool $refresh = false): array
     {
-        $accounts = [];
-        foreach (self::ENDPOINTS as $provider => $url) {
-            try {
-                $key = $readKey($provider);
-                $accounts[$provider] = null === $key || '' === $key
-                    ? ['models' => [], 'status' => 'missing']
-                    : ['models' => $this->available($provider, $url, $key, $provider === $refreshProvider), 'status' => 'ready'];
-            } catch (ClientExceptionInterface $error) {
-                $denied = in_array($error->getResponse()->getStatusCode(), [401, 403], true);
-                $accounts[$provider] = ['models' => [], 'status' => $denied ? 'denied' : 'unavailable'];
-            } catch (\Exception) {
-                // Raw provider errors can contain credential or account details.
-                $accounts[$provider] = ['models' => [], 'status' => 'unavailable'];
-            }
-        }
+        try {
+            return ['models' => $this->available($provider, self::ENDPOINTS[$provider] ?? throw new \LogicException('Unknown provider.'), $key, $refresh), 'status' => 'ready'];
+        } catch (ClientExceptionInterface $error) {
+            $denied = in_array($error->getResponse()->getStatusCode(), [401, 403], true);
 
-        return $accounts;
+            return ['models' => [], 'status' => $denied ? 'denied' : 'unavailable'];
+        } catch (\Exception) {
+            // Raw provider errors can contain credential or account details.
+            return ['models' => [], 'status' => 'unavailable'];
+        }
     }
 
     /** @return list<string> */
