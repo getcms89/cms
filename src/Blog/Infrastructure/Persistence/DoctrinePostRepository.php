@@ -128,12 +128,12 @@ final readonly class DoctrinePostRepository implements PostRepository
         return $query;
     }
 
-    public function save(Post $post): void
+    public function save(Post $post, ?\Closure $checkAssignments = null): void
     {
         $claims = new SlugClaims('blog_posts', $post->getSlug(), $post->getPublishedSlug());
         try {
             $claims->acquire($this->locks);
-            $this->em->getConnection()->transactional(function () use ($post, $claims): void {
+            $this->em->getConnection()->transactional(function () use ($post, $claims, $checkAssignments): void {
                 if ($claims->belongsToAnother($this->em->getConnection(), $post->getId())) {
                     throw new DuplicateSlug();
                 }
@@ -154,6 +154,10 @@ final readonly class DoctrinePostRepository implements PostRepository
                 VersionedWrite::touch($this->em, $post, $post->getUpdatedAt());
                 $this->em->persist($post);
                 $this->em->flush();
+                // SQLite now holds the writer lock. Server databases also lock the reviewed rows.
+                if (null !== $checkAssignments) {
+                    $checkAssignments(PostStatus::Published === $post->getStatus() ? $post->getPublishedTaxonomyIds() : []);
+                }
                 if ($previous !== $current) {
                     foreach (array_unique(array_filter([$previous, $current], static fn (?string $value): bool => null !== $value)) as $slug) {
                         $this->urls?->remember('/'.($this->address?->current() ?? BlogAddress::DEFAULT).'/'.$slug, 'blog', $post->getId());

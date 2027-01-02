@@ -16,7 +16,12 @@ final class RestoreRevisionType extends AbstractType
     public function buildForm(FormBuilderInterface $builder, array $options): void
     {
         $builder->add('version', HiddenType::class, [
+            'error_bubbling' => false,
             'constraints' => [new Assert\NotBlank(), new Assert\Regex('/^[1-9][0-9]{0,9}$/D')],
+        ]);
+        $builder->add('confirmation', HiddenType::class, [
+            'error_bubbling' => false,
+            'constraints' => [new Assert\NotBlank(), new Assert\Regex('/^[a-f0-9]{64}$/D')],
         ]);
         if ($options['missing_assignments']) {
             $builder->add('skipUnavailable', CheckboxType::class, [

@@ -12,6 +12,7 @@
         next: 'Next →',
         nextImage: 'Next image',
         position: 'Image %index% of %total%',
+        openImage: 'Open image %index%',
         slideshow: 'Image slideshow',
         previousSlide: 'Previous slide',
         nextSlide: 'Next slide',
@@ -73,7 +74,7 @@
         caption.className = 'gallery-lightbox-caption';
         const controls = document.createElement('div');
         controls.className = 'gallery-controls';
-        const previous = button(labels.previous, labels.previousImage, () => showLightbox(active.index - 1));
+        const previous = button(labels.previous, labels.previousImage, () => showLightbox(active.index - 1, -1));
         const next = button(labels.next, labels.nextImage, () => showLightbox(active.index + 1));
         const viewport = document.createElement('div');
         viewport.className = 'gallery-lightbox-viewport';
@@ -88,7 +89,15 @@
             frame.style.setProperty('--rotated-width', image.naturalHeight + 'px');
             frame.style.setProperty('--rotated-height', image.naturalWidth + 'px');
         });
+        image.addEventListener('error', () => {
+            const data = active?.images[active.index];
+            if (dialog.open && data && image.src === data.source && image.complete && !image.naturalWidth) {
+                data.unavailable?.();
+            }
+        });
         const zoom = button(labels.actual, labels.actual, () => {
+            // The sticky failure notice keeps zoom available even below the image.
+            if (active?.notice) dialog.scrollTop = 0;
             const enlarged = viewport.classList.toggle('is-enlarged');
             zoom.textContent = enlarged ? labels.fit : labels.actual;
             zoom.setAttribute('aria-label', zoom.textContent);
@@ -118,7 +127,7 @@
             if (viewport.classList.contains('is-enlarged')) return;
             if (event.key === 'ArrowLeft') {
                 event.preventDefault();
-                showLightbox(active.index - 1);
+                showLightbox(active.index - 1, -1);
             }
             if (event.key === 'ArrowRight') {
                 event.preventDefault();
@@ -130,7 +139,7 @@
             }
             if (event.key === 'End') {
                 event.preventDefault();
-                showLightbox(active.images.length - 1);
+                showLightbox(active.images.length - 1, -1);
             }
         });
         dialog.addEventListener('close', () => {
@@ -143,8 +152,10 @@
         document.body.append(dialog);
         return { dialog, title, close, image, frame, caption, previous, next, controls, viewport, zoom, labels };
     }
-    function showLightbox(index) {
+    function showLightbox(index, direction = 1, notice = '') {
         if (!active || !lightbox) return;
+        active.direction = direction;
+        active.notice = notice;
         active.index = (index + active.images.length) % active.images.length;
         const data = active.images[active.index];
         lightbox.viewport.classList.remove('is-enlarged');
@@ -157,8 +168,22 @@
         lightbox.image.alt = data.alt;
         lightbox.caption.textContent = data.caption;
         lightbox.caption.hidden = !data.caption;
-        lightbox.title.textContent =
+        lightbox.caption.scrollTop = 0;
+        updateLightboxControls();
+        // On short screens the image and focused navigation may not fit together.
+        if (data.unavailable) {
+            lightbox.dialog.scrollTop = lightbox.controls.contains(document.activeElement)
+                ? lightbox.dialog.scrollHeight
+                : 0;
+        }
+    }
+    function updateLightboxControls() {
+        const counter =
             active.images.length > 1 ? position(lightbox.labels, active.index + 1, active.images.length) : '';
+        lightbox.title.textContent = [active.notice, counter].filter(Boolean).join(' · ');
+        if (active.images.length < 2 && lightbox.controls.contains(document.activeElement)) {
+            lightbox.close.focus();
+        }
         lightbox.controls.hidden = active.images.length < 2;
         lightbox.previous.disabled = active.images.length < 2;
         lightbox.next.disabled = active.images.length < 2;
@@ -173,12 +198,12 @@
         lightbox.close.focus();
     }
     function bindLightbox(images, labels) {
-        if (!images.every(Boolean)) return;
-        images.forEach(({ link }, index) => {
+        images.forEach(({ link }) => {
             link.addEventListener('click', (event) => {
                 if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
-                openLightbox(images, index, link, labels);
+                const index = images.findIndex((image) => image.link === link);
+                if (index >= 0) openLightbox(images, index, link, labels);
             });
         });
     }
@@ -186,7 +211,8 @@
         typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
     if (canOpenDialog) {
         for (const link of document.querySelectorAll('a[data-image-zoom]')) {
-            bindLightbox([imageData(link.closest('.content-image'))], labelsOf(link));
+            const data = imageData(link.closest('.content-image'));
+            if (data) bindLightbox([data], labelsOf(link));
         }
     }
     for (const gallery of document.querySelectorAll('.content-gallery')) {
@@ -195,21 +221,96 @@
         const items = Array.from(gallery.querySelectorAll('.gallery-items>.gallery-item'));
         if (!items.length) continue;
         const labels = labelsOf(gallery);
+        const images = items.map(imageData).filter(Boolean);
         if (canOpenDialog && gallery.dataset.galleryLightbox !== 'false') {
-            bindLightbox(items.map(imageData), labels);
+            bindLightbox(images, labels);
         }
-        if (gallery.dataset.galleryLayout !== 'slideshow' || items.length < 2) continue;
+        let refreshSlides;
+        // A saved file can disappear or fail to decode before or after lazy loading.
+        if (gallery.closest('.history-article')) {
+            for (const item of [...items]) {
+                const thumbnail = item.querySelector('img');
+                if (!thumbnail) continue;
+                const unavailable = () => {
+                    const slide = items.indexOf(item);
+                    if (slide < 0) return;
+                    const lostFocus =
+                        item.contains(document.activeElement) ||
+                        (items.length === 1 && gallery.contains(document.activeElement));
+                    const warning = document.createElement('p');
+                    warning.className = 'history-live';
+                    warning.tabIndex = -1;
+                    warning.textContent = thumbnail.alt ? 'Image unavailable · ' + thumbnail.alt : 'Image unavailable';
+                    gallery.before(warning);
+                    const index = images.findIndex((image) => item.contains(image.link));
+                    items.splice(slide, 1);
+                    item.remove();
+                    items.slice(slide).forEach((remaining, offset) => {
+                        remaining
+                            .querySelector('a[data-gallery-numbered]')
+                            ?.setAttribute(
+                                'aria-label',
+                                labels.openImage.replace('%index%', String(slide + offset + 1)),
+                            );
+                    });
+                    if (!items.length) gallery.hidden = true;
+                    else refreshSlides?.(slide);
+                    // The viewer may have advanced independently of the visible slide.
+                    const fallback = () => gallery.querySelector('.gallery-item:not([hidden]) a') ?? warning;
+                    if (lostFocus) fallback().focus();
+                    if (index >= 0) {
+                        images.splice(index, 1);
+                        if (active?.images === images) {
+                            if (!active.trigger.isConnected) active.trigger = fallback();
+                            if (!images.length) {
+                                lightbox.dialog.close();
+                            } else {
+                                if (index === active.index) {
+                                    // After removal the next image takes this index. The previous one is still before it.
+                                    const target = active.direction < 0 ? index - 1 : index;
+                                    showLightbox(target, active.direction, 'Image unavailable');
+                                } else {
+                                    if (index < active.index) active.index--;
+                                    updateLightboxControls();
+                                }
+                            }
+                        }
+                    }
+                };
+                const data = images.find((image) => item.contains(image.link));
+                if (data) data.unavailable = unavailable;
+                const retryOriginal = () => {
+                    // A failed resized variant says nothing about the original.
+                    const original = data?.source || thumbnail.dataset.galleryOriginal;
+                    if (!original || !item.isConnected || (thumbnail.currentSrc || thumbnail.src) === original) {
+                        unavailable();
+                        return;
+                    }
+                    thumbnail.addEventListener('error', unavailable, { once: true });
+                    thumbnail.loading = 'eager';
+                    thumbnail.removeAttribute('srcset');
+                    thumbnail.src = original;
+                };
+                if (thumbnail.complete && !thumbnail.naturalWidth) retryOriginal();
+                else thumbnail.addEventListener('error', retryOriginal, { once: true });
+            }
+        }
+        if (gallery.dataset.galleryLayout !== 'slideshow') continue;
+        if (items.length < 2 && !gallery.closest('.history-article')) continue;
         gallery.classList.add('is-gallery-slideshow');
+        if (items.length < 2) continue;
         gallery.setAttribute('role', 'region');
         gallery.setAttribute('aria-roledescription', 'carousel');
         gallery.setAttribute('aria-label', labels.slideshow);
         let current = 0;
+        let direction = 1;
         const controls = document.createElement('div');
         controls.className = 'gallery-controls';
         const count = document.createElement('span');
         count.setAttribute('aria-live', 'polite');
         count.setAttribute('aria-atomic', 'true');
-        function show(index) {
+        function show(index, step = 1) {
+            direction = step;
             const focusInSlide = items.some((item) => item.contains(document.activeElement));
             current = (index + items.length) % items.length;
             items.forEach((item, position) => {
@@ -218,16 +319,27 @@
             count.textContent = position(labels, current + 1, items.length);
             if (focusInSlide) items[current].querySelector('a')?.focus({ preventScroll: true });
         }
-        const previous = button('←', labels.previousSlide, () => show(current - 1));
+        const previous = button('←', labels.previousSlide, () => show(current - 1, -1));
         const next = button('→', labels.nextSlide, () => show(current + 1));
         controls.append(previous, count, next);
+        refreshSlides = (removed) => {
+            // Keep the current image unless it failed, then continue in the requested direction.
+            const retreat = removed < current || (removed === current && direction < 0);
+            show(current - Number(retreat), direction);
+            if (items.length < 2 && controls.contains(document.activeElement)) {
+                const target = items[current].querySelector('a') ?? gallery;
+                if (target === gallery) target.tabIndex = -1;
+                target.focus();
+            }
+            controls.hidden = items.length < 2;
+        };
         gallery.append(controls);
         show(0);
         gallery.addEventListener('keydown', (event) => {
             if (event.altKey || event.ctrlKey || event.metaKey) return;
             if (event.key === 'ArrowLeft') {
                 event.preventDefault();
-                show(current - 1);
+                show(current - 1, -1);
             }
             if (event.key === 'ArrowRight') {
                 event.preventDefault();
